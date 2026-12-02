@@ -1,0 +1,40 @@
+name: Verify and attach a signed APK
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Draft release tag (vX.Y.Z)
+        required: true
+      blob:
+        description: Git blob ID of the locally signed APK
+        required: true
+      sha256:
+        description: APK SHA-256
+        required: true
+permissions:
+  contents: write
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check release, package, signature and digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          BLOB: ${{ inputs.blob }}
+          SUM: ${{ inputs.sha256 }}
+          CERT: dc8e7ca2372269aa73a4671cdd3ff6c1280892260a568d0d9282b620f04b6c5c
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$BLOB" =~ ^[0-9a-f]{40}$ && "$SUM" =~ ^[0-9a-f]{64}$ ]]
+          version="${TAG#v}"
+          apk="Asset-Atlas-$version.apk"
+          test "$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/git/blobs/$BLOB" > "$apk"
+          echo "$SUM  $apk" | sha256sum --check
+          bt="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          "$bt/apksigner" verify --print-certs "$apk" > cert.txt
+          grep -Fx "Signer #1 certificate SHA-256 digest: $CERT" cert.txt
+          "$bt/aapt" dump badging "$apk" > manifest.txt
+          head -1 manifest.txt | grep -F "package: name='cn.assetatlas.personal'" | grep -F "versionName='$version'"
+          gh release upload "$TAG" "$apk" -R "$GITHUB_REPOSITORY"
